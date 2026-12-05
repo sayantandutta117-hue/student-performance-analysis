@@ -12,6 +12,10 @@ from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.tree import DecisionTreeRegressor, DecisionTreeClassifier
 from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
 from sklearn.model_selection import train_test_split, KFold, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.base import clone
 from sklearn.metrics import (
     mean_absolute_error, mean_squared_error, r2_score,
     accuracy_score, precision_score, recall_score, f1_score,
@@ -71,18 +75,24 @@ def prepare_regression_data(student):
         X[col] = pd.to_numeric(X[col], errors="coerce")
     y = pd.to_numeric(y, errors="coerce")
 
-    # Detect missing values before dropping
-    missing_mask = X.isna().any(axis=1) | y.isna()
-    missing_count = int(missing_mask.sum())
-    if missing_count > 0:
+    # Report missing feature values (will be imputed by the pipeline)
+    missing_features_count = int(X.isna().any(axis=1).sum())
+    if missing_features_count > 0:
         print(
-            f"Warning: {missing_count} record(s) have missing or non-numeric ML features "
-            f"and will be excluded from training."
+            f"Info: {missing_features_count} record(s) have missing feature values "
+            f"and will be imputed during training."
         )
 
-    # Drop incomplete rows
-    X = X[~missing_mask].reset_index(drop=True)
-    y = y[~missing_mask].reset_index(drop=True)
+    # Drop rows where the target is missing (cannot train without a target value)
+    target_missing = y.isna()
+    target_missing_count = int(target_missing.sum())
+    if target_missing_count > 0:
+        print(
+            f"Info: {target_missing_count} record(s) have missing target values "
+            f"and will be excluded from training."
+        )
+        X = X[~target_missing].reset_index(drop=True)
+        y = y[~target_missing].reset_index(drop=True)
 
     if len(X) < MIN_TOTAL_SAMPLES:
         print(
@@ -150,10 +160,11 @@ def train_regression_model(student):
         return None
 
     model = LinearRegression()
-    _, y_pred, metrics = _train_single_model(model, X_train, y_train, X_test, y_test)
+    pipeline = _build_pipeline(model)
+    _, y_pred, metrics = _train_single_model(pipeline, X_train, y_train, X_test, y_test)
 
     return {
-        "model": model,
+        "model": pipeline,
         "X_train": X_train,
         "X_test": X_test,
         "y_train": y_train,
@@ -248,7 +259,8 @@ def compare_regression_models(student):
     rows = []
 
     for name, model in models.items():
-        _, y_pred, metrics = _train_single_model(model, X_train, y_train, X_test, y_test)
+        pipeline = _build_pipeline(model)
+        _, y_pred, metrics = _train_single_model(pipeline, X_train, y_train, X_test, y_test)
         rows.append({
             "Model": name,
             "MAE": metrics["mae"],
@@ -305,6 +317,7 @@ def cross_validate_regression_models(student):
     rows = []
 
     for name, model in models.items():
+        pipeline = _build_pipeline(model)
         fold_rmse_scores = []
         fold_r2_scores = []
 
@@ -312,7 +325,7 @@ def cross_validate_regression_models(student):
             X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
             y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
 
-            model_clone = _clone_model(model)
+            model_clone = clone(pipeline)
             model_clone.fit(X_train, y_train)
             y_pred = model_clone.predict(X_val)
 
@@ -369,17 +382,24 @@ def prepare_classification_data(student):
         X[col] = pd.to_numeric(X[col], errors="coerce")
     marks = pd.to_numeric(marks, errors="coerce")
 
-    # Detect missing values
-    missing_mask = X.isna().any(axis=1) | marks.isna()
-    missing_count = int(missing_mask.sum())
-    if missing_count > 0:
+    # Report missing feature values (will be imputed by the pipeline)
+    missing_features_count = int(X.isna().any(axis=1).sum())
+    if missing_features_count > 0:
         print(
-            f"Warning: {missing_count} record(s) have missing or non-numeric features "
-            f"and will be excluded from classification training."
+            f"Info: {missing_features_count} record(s) have missing feature values "
+            f"and will be imputed during training."
         )
 
-    X = X[~missing_mask].reset_index(drop=True)
-    marks = marks[~missing_mask].reset_index(drop=True)
+    # Drop rows where marks (target source) is missing
+    target_missing = marks.isna()
+    target_missing_count = int(target_missing.sum())
+    if target_missing_count > 0:
+        print(
+            f"Info: {target_missing_count} record(s) have missing target values "
+            f"and will be excluded from training."
+        )
+        X = X[~target_missing].reset_index(drop=True)
+        marks = marks[~target_missing].reset_index(drop=True)
 
     # Derive target: Pass = 1, Fail = 0
     y = (marks >= config.PASS_MARK).astype(int).values
@@ -425,6 +445,20 @@ def _train_single_classifier(model, X_train, y_train, X_test, y_test):
     return model, y_pred, metrics
 
 
+def _build_pipeline(model):
+    """Wrap a raw estimator in a Pipeline with median imputation and optional scaling.
+
+    Linear Regression and Logistic Regression get StandardScaler; tree-based models
+    do not. The imputer and scaler are always fit only on training data because the
+    Pipeline encapsulates them with the estimator.
+    """
+    steps = [("imputer", SimpleImputer(strategy="median"))]
+    if isinstance(model, (LinearRegression, LogisticRegression)):
+        steps.append(("scaler", StandardScaler()))
+    steps.append(("model", model))
+    return Pipeline(steps)
+
+
 def train_classification_model(student):
     """
     Train a Logistic Regression classifier to predict Pass/Fail.
@@ -452,10 +486,11 @@ def train_classification_model(student):
         return None
 
     model = LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)
-    _, y_pred, metrics = _train_single_classifier(model, X_train, y_train, X_test, y_test)
+    pipeline = _build_pipeline(model)
+    _, y_pred, metrics = _train_single_classifier(pipeline, X_train, y_train, X_test, y_test)
 
     return {
-        "model": model,
+        "model": pipeline,
         "X_train": X_train,
         "X_test": X_test,
         "y_train": y_train,
@@ -559,7 +594,8 @@ def compare_classification_models(student):
     rows = []
 
     for name, model in models.items():
-        _, y_pred, metrics = _train_single_classifier(model, X_train, y_train, X_test, y_test)
+        pipeline = _build_pipeline(model)
+        _, y_pred, metrics = _train_single_classifier(pipeline, X_train, y_train, X_test, y_test)
         rows.append({
             "Model": name,
             "Accuracy": metrics["accuracy"],
@@ -620,6 +656,7 @@ def cross_validate_classification_models(student):
     rows = []
 
     for name, model in models.items():
+        pipeline = _build_pipeline(model)
         fold_accuracy = []
         fold_precision = []
         fold_recall = []
@@ -629,7 +666,7 @@ def cross_validate_classification_models(student):
             X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
             y_train, y_val = y[train_idx], y[val_idx]
 
-            model_clone = _clone_model(model)
+            model_clone = clone(pipeline)
             model_clone.fit(X_train, y_train)
             y_pred = model_clone.predict(X_val)
 
@@ -661,5 +698,5 @@ def cross_validate_classification_models(student):
 
 
 def _clone_model(model):
-    """Create a fresh unfitted copy of a sklearn model."""
-    return type(model)(**model.get_params())
+    """Create a fresh unfitted copy of a model or Pipeline."""
+    return clone(model)

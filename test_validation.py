@@ -1138,8 +1138,8 @@ class TestAnalyticsTrainRegressionModel(unittest.TestCase):
             result = analytics.train_regression_model(student)
         printed = " ".join(str(call) for call in mock_print.call_args_list)
         self.assertIn("missing", printed.lower())
-        # One record has None attendance, so 4 complete records remain (< 5 min)
-        self.assertIsNone(result)
+        # One record has None attendance; with imputation it is kept (5 total >= 5 min)
+        self.assertIsNotNone(result)
 
 
 class TestAnalyticsPredictMarks(unittest.TestCase):
@@ -1736,7 +1736,8 @@ class TestAnalyticsPrepareClassificationData(unittest.TestCase):
         printed = " ".join(str(call) for call in mock_print.call_args_list)
         self.assertIn("missing", printed.lower())
         self.assertIsNotNone(X)
-        self.assertEqual(len(X), 5)
+        # With imputation, the record with None attendance is kept (6 total)
+        self.assertEqual(len(X), 6)
 
     def test_single_class_rejected(self):
         student = pd.DataFrame({
